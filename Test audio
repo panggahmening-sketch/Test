@@ -1,0 +1,473 @@
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "PerataAudio"
+include(":app")
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.perataaudio"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.perataaudio"
+        minSdk = 28
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+}
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="true"
+        android:label="Perata Audio"
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".AudioNormalizerService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#121212"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Perata Suara Audio"
+        android:textColor="#FFFFFF"
+        android:textSize="24sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Status: Nonaktif"
+        android:textColor="#BBBBBB"
+        android:textSize="16sp" />
+
+    <androidx.appcompat.widget.SwitchCompat
+        android:id="@+id/switchNormalizer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Aktifkan Perata Audio  "
+        android:textColor="#FFFFFF"
+        android:textSize="18sp" />
+
+    <TextView
+        android:id="@+id/tvGainLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="Kekuatan Perataan: +6 dB"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp" />
+
+    <SeekBar
+        android:id="@+id/seekGain"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:max="15"
+        android:progress="6" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:gravity="center"
+        android:text="Catatan: Putar musik atau video terlebih dahulu untuk merasakan efek perataan."
+        android:textColor="#888888"
+        android:textSize="13sp" />
+</LinearLayout>
+package com.example.perataaudio
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.audiofx.DynamicsProcessing
+import android.os.Build
+import android.os.IBinder
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+
+class AudioNormalizerService : Service() {
+
+    private var dynamicsProcessing: DynamicsProcessing? = null
+
+    companion object {
+        const val ACTION_START = "ACTION_START"
+        const val ACTION_STOP = "ACTION_STOP"
+        const val ACTION_UPDATE_GAIN = "ACTION_UPDATE_GAIN"
+        const val EXTRA_GAIN_DB = "EXTRA_GAIN_DB"
+
+        const val CHANNEL_ID = "perata_audio_channel"
+        const val NOTIFICATION_ID = 1001
+
+        var isRunning = false
+        var currentGainDb = 6f
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        initAudioProcessor()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> {
+                currentGainDb = intent.getFloatExtra(EXTRA_GAIN_DB, currentGainDb)
+                startAsForeground()
+                dynamicsProcessing?.enabled = true
+                applyLimiterSettings(currentGainDb)
+                isRunning = true
+            }
+
+            ACTION_UPDATE_GAIN -> {
+                currentGainDb = intent.getFloatExtra(EXTRA_GAIN_DB, currentGainDb)
+                if (isRunning) {
+                    applyLimiterSettings(currentGainDb)
+                    updateNotification()
+                }
+            }
+
+            ACTION_STOP -> {
+                stopNormalizer()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startAsForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openAppIntent = Intent(this, MainActivity::class.java)
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = Intent(this, AudioNormalizerService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Perata Audio Aktif")
+            .setContentText("Kekuatan perataan: +${currentGainDb.toInt()} dB")
+            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Matikan",
+                stopPendingIntent
+            )
+            .build()
+    }
+
+    private fun updateNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Perata Audio Background",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Menjaga perata suara tetap aktif di latar belakang"
+                setShowBadge(false)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun initAudioProcessor() {
+        try {
+            val config = DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                1,
+                true, 5, // PreEQ (flat)
+                true, 5, // Multi-band Compressor
+                true, 5, // PostEQ (flat)
+                true     // Limiter
+            ).build()
+
+            dynamicsProcessing = DynamicsProcessing(0, 0, config).apply {
+                enabled = false
+            }
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Perangkat tidak mendukung pemrosesan audio global: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun applyLimiterSettings(gainDb: Float) {
+        val dp = dynamicsProcessing ?: return
+        val limiter = DynamicsProcessing.Limiter(
+            true,
+            true,
+            0,
+            10f,    // attackTime (ms)
+            100f,   // releaseTime (ms)
+            4f,     // ratio
+            -1f,    // threshold (dB)
+            gainDb  // postGain (dB)
+        )
+        dp.setLimiterAllChannelsTo(limiter)
+        dp.setInputGainAllChannelsTo(gainDb * 0.5f)
+    }
+
+    private fun stopNormalizer() {
+        dynamicsProcessing?.enabled = false
+        isRunning = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        dynamicsProcessing?.release()
+        dynamicsProcessing = null
+        isRunning = false
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+package com.example.perataaudio
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var tvStatus: TextView
+    private lateinit var tvGainLabel: TextView
+    private lateinit var switchNormalizer: SwitchCompat
+    private lateinit var seekGain: SeekBar
+
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            startAudioService()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        tvStatus = findViewById(R.id.tvStatus)
+        tvGainLabel = findViewById(R.id.tvGainLabel)
+        switchNormalizer = findViewById(R.id.switchNormalizer)
+        seekGain = findViewById(R.id.seekGain)
+
+        attachSwitchListener()
+
+        seekGain.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val gainDb = progress.toFloat()
+                AudioNormalizerService.currentGainDb = gainDb
+                tvGainLabel.text = "Kekuatan Perataan: +$progress dB"
+
+                if (AudioNormalizerService.isRunning) {
+                    val intent = Intent(this@MainActivity, AudioNormalizerService::class.java).apply {
+                        action = AudioNormalizerService.ACTION_UPDATE_GAIN
+                        putExtra(AudioNormalizerService.EXTRA_GAIN_DB, gainDb)
+                    }
+                    startService(intent)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val running = AudioNormalizerService.isRunning
+        val gain = AudioNormalizerService.currentGainDb.toInt()
+
+        switchNormalizer.setOnCheckedChangeListener(null)
+        switchNormalizer.isChecked = running
+        attachSwitchListener()
+
+        seekGain.progress = gain
+        tvGainLabel.text = "Kekuatan Perataan: +$gain dB"
+        tvStatus.text = if (running) "Status: Aktif di Latar Belakang" else "Status: Nonaktif"
+    }
+
+    private fun attachSwitchListener() {
+        switchNormalizer.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                if (needsNotificationPermission()) {
+                    requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    startAudioService()
+                }
+            } else {
+                stopAudioService()
+            }
+        }
+    }
+
+    private fun needsNotificationPermission(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun startAudioService() {
+        val intent = Intent(this, AudioNormalizerService::class.java).apply {
+            action = AudioNormalizerService.ACTION_START
+            putExtra(AudioNormalizerService.EXTRA_GAIN_DB, seekGain.progress.toFloat())
+        }
+        ContextCompat.startForegroundService(this, intent)
+        tvStatus.text = "Status: Aktif di Latar Belakang"
+    }
+
+    private fun stopAudioService() {
+        val intent = Intent(this, AudioNormalizerService::class.java).apply {
+            action = AudioNormalizerService.ACTION_STOP
+        }
+        startService(intent)
+        tvStatus.text = "Status: Nonaktif"
+    }
+}
+name: Build APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PerataAudio-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
